@@ -9,25 +9,30 @@
 
 import marimo
 
-__generated_with = "0.25.2"
+__generated_with = "0.26.1"
 app = marimo.App(width="medium")
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    # Parameter-shift rule: exact gradients from circuit runs
+    # Week 2: the parameter-shift rule vs finite differences
 
-    A variational quantum circuit has knobs $\theta_i$. We measure a cost
-    $C(\theta)=\langle 0|U(\theta)^\dagger\, O\, U(\theta)|0\rangle$
-    and want $\partial C/\partial\theta_i$ to train it.
+    Training a variational circuit needs the slope $dC/d\theta$ of the loss $C$ with respect to the
+    circuit parameter $\theta$. We compare three ways to get it on the same one-qubit circuit:
 
-    **The rule.** If knob $i$ sits in one gate $e^{-i\theta_i\sigma/2}$ with $\sigma^2=I$, then
+    **Exact.** Differentiate the quantum state analytically. Only possible in a simulator.
 
-    $$\frac{\partial C}{\partial \theta_i}=\frac12\Big[C\big(\theta+\tfrac{\pi}{2}e_i\big)-C\big(\theta-\tfrac{\pi}{2}e_i\big)\Big]$$
+    **Parameter-shift.** Two circuit runs:
 
-    Two circuit runs per knob, no small step size, no approximation.
-    Everything below is a live simulation of a 2-qubit circuit. Move the sliders.
+    $$\frac{dC}{d\theta}=\frac12\Big[C\big(\theta+\tfrac{\pi}{2}\big)-C\big(\theta-\tfrac{\pi}{2}\big)\Big]$$
+
+    **Finite difference.** Also two circuit runs, with a small step $h$:
+
+    $$\frac{dC}{d\theta}\approx\frac{C(\theta+h)-C(\theta)}{h}\ \text{(forward)}\qquad
+    \frac{dC}{d\theta}\approx\frac{C(\theta+h)-C(\theta-h)}{2h}\ \text{(central)}$$
+
+    Move the sliders. The parameter-shift answer never depends on $h$. The finite-difference answer does.
     """)
     return
 
@@ -38,216 +43,243 @@ def _():
     import numpy as np
     import matplotlib.pyplot as plt
 
-    return mo, np, plt
-
-
-@app.cell(hide_code=True)
-def _(np):
-    # ---- a tiny 2-qubit simulator (pure numpy, no quantum library needed) ----
-    I2 = np.eye(2, dtype=complex)
-    X = np.array([[0, 1], [1, 0]], dtype=complex)
-    Y = np.array([[0, -1j], [1j, 0]], dtype=complex)
-    Z = np.array([[1, 0], [0, -1]], dtype=complex)
-    CNOT = np.array(
-        [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]], dtype=complex
+    plt.rcParams.update(
+        {
+            "font.size": 12,
+            "axes.titlesize": 13,
+            "axes.labelsize": 12,
+            "legend.fontsize": 11,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+        }
     )
-
-    def rot(P, t):
-        """Rotation gate exp(-i t P / 2) = cos(t/2) I - i sin(t/2) P."""
-        return np.cos(t / 2) * I2 - 1j * np.sin(t / 2) * P
-
-    # Observable O: the "question" we ask. Its lowest eigenvalue is the best possible cost.
-    O = np.kron(Z, Z) + 0.5 * np.kron(X, I2)
-    ground = float(np.linalg.eigvalsh(O)[0])
-
-    def cost(theta):
-        """C(theta) = <0| U^dagger O U |0>. Circuit: RY(t0) RX(t1), CNOT, RY(t2) RY(t3)."""
-        t0, t1, t2, t3 = theta
-        layer1 = np.kron(rot(Y, t0), rot(X, t1))
-        layer2 = np.kron(rot(Y, t2), rot(Y, t3))
-        psi = layer2 @ CNOT @ layer1 @ np.array([1, 0, 0, 0], dtype=complex)
-        return float(np.real(psi.conj() @ O @ psi))
-
-    def shift_grad(theta):
-        """Parameter-shift gradient: 2 circuit runs per knob."""
-        theta = np.asarray(theta, dtype=float)
-        g = np.zeros(len(theta))
-        for i in range(len(theta)):
-            e = np.zeros(len(theta))
-            e[i] = np.pi / 2
-            g[i] = 0.5 * (cost(theta + e) - cost(theta - e))
-        return g
-
-    def numeric_grad(theta, h=1e-6):
-        """Reference answer: central difference with a tiny step."""
-        theta = np.asarray(theta, dtype=float)
-        g = np.zeros(len(theta))
-        for i in range(len(theta)):
-            e = np.zeros(len(theta))
-            e[i] = h
-            g[i] = (cost(theta + e) - cost(theta - e)) / (2 * h)
-        return g
-
-    def naive_grad(theta):
-        """Ordinary finite difference but with the same big step pi/2. This is WRONG on purpose."""
-        theta = np.asarray(theta, dtype=float)
-        g = np.zeros(len(theta))
-        c0 = cost(theta)
-        for i in range(len(theta)):
-            e = np.zeros(len(theta))
-            e[i] = np.pi / 2
-            g[i] = (cost(theta + e) - c0) / (np.pi / 2)
-        return g
-
-    return cost, ground, naive_grad, numeric_grad, shift_grad
-
-
-@app.cell(hide_code=True)
-def _(mo, np):
-    s0 = mo.ui.slider(-np.pi, np.pi, step=0.05, value=0.8, label="θ0", full_width=True, show_value=True)
-    s1 = mo.ui.slider(-np.pi, np.pi, step=0.05, value=-0.6, label="θ1", full_width=True, show_value=True)
-    s2 = mo.ui.slider(-np.pi, np.pi, step=0.05, value=1.1, label="θ2", full_width=True, show_value=True)
-    s3 = mo.ui.slider(-np.pi, np.pi, step=0.05, value=0.4, label="θ3", full_width=True, show_value=True)
-    mo.vstack(
-        [
-            mo.md("## 1. Pick a point $\\theta$ and read the gradient"),
-            mo.hstack([mo.vstack([s0, s1]), mo.vstack([s2, s3])], widths="equal", gap=2),
-        ]
-    )
-    return s0, s1, s2, s3
-
-
-@app.cell(hide_code=True)
-def _(cost, mo, naive_grad, np, numeric_grad, s0, s1, s2, s3, shift_grad):
-    th = np.array([s0.value, s1.value, s2.value, s3.value])
-    c_now = cost(th)
-    g_shift = shift_grad(th)
-    g_true = numeric_grad(th)
-    g_naive = naive_grad(th)
-
-    table = "| knob | parameter-shift | tiny-step reference | naive step π/2 |\n|:--|--:|--:|--:|\n"
-    for _j in range(4):
-        table += (
-            f"| θ{_j} | {g_shift[_j]:+.6f} | {g_true[_j]:+.6f} | {g_naive[_j]:+.6f} |\n"
-        )
-    max_err = float(np.max(np.abs(g_shift - g_true)))
-    mo.vstack(
-        [
-            mo.md(f"**Cost** $C(\\theta)={c_now:+.5f}$"),
-            mo.md(table),
-            mo.md(
-                f"Largest gap between parameter-shift and the tiny-step reference: "
-                f"`{max_err:.1e}` (zero up to rounding). "
-                "Same step size π/2 with an ordinary finite difference is visibly off."
-            ),
-        ]
-    )
-    return (th,)
+    # one colour per method, used in every figure
+    COL_EXACT = "#111111"
+    COL_SHIFT = "#1c7ed6"
+    COL_FD = "#e8590c"
+    return COL_EXACT, COL_FD, COL_SHIFT, mo, np, plt
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## 2. Why it is exact
+    ## The circuit (shared with week 1)
 
-    Fix every knob except $\theta_i$. Then $C$ is a pure sinusoid in $\theta_i$:
-    $C(\theta_i)=a+b\cos\theta_i+d\sin\theta_i$. The two shifted points sit a quarter
-    turn either side of $\theta_i$ and their difference isolates exactly the slope.
+    One qubit starts in $|0\rangle$ and a rotation $R_Y(\theta)=e^{-i\theta Y/2}$ is applied.
+    We measure $Z$, so the loss is $C(\theta)=\langle Z\rangle=P(0)-P(1)=\cos\theta$.
+    """)
+    return
+
+
+@app.cell
+def _(np):
+    # =====================================================================
+    # THE SHARED CIRCUIT. If week 1 uses a different circuit, change ONLY this cell.
+    #   state(theta)   : the state the circuit prepares
+    #   GENERATOR      : the Pauli matrix G in the gate exp(-i theta G / 2)
+    #   OBSERVABLE     : what we measure (the loss is its expectation value)
+    # Parameter-shift is valid when the parameter sits in one gate exp(-i theta G / 2) with G^2 = I.
+    # =====================================================================
+    _I = np.eye(2, dtype=complex)
+    _X = np.array([[0, 1], [1, 0]], dtype=complex)
+    _Y = np.array([[0, -1j], [1j, 0]], dtype=complex)
+    _Z = np.array([[1, 0], [0, -1]], dtype=complex)
+
+    GENERATOR = _Y
+    OBSERVABLE = _Z
+    KET0 = np.array([1, 0], dtype=complex)
+
+    def state(theta):
+        """|psi(theta)> = exp(-i theta G / 2) |0> = (cos(theta/2) I - i sin(theta/2) G) |0>."""
+        gate = np.cos(theta / 2) * _I - 1j * np.sin(theta / 2) * GENERATOR
+        return gate @ KET0
+
+    def loss(theta):
+        """C(theta) = <psi| O |psi>. On hardware this is one circuit run (averaged over shots)."""
+        psi = state(theta)
+        return float(np.real(psi.conj() @ OBSERVABLE @ psi))
+
+    def exact_derivative(theta):
+        """Analytic derivative. d|psi>/dtheta = (-i/2) G |psi>, so dC/dtheta = 2 Re <psi| O d|psi>."""
+        psi = state(theta)
+        dpsi = -0.5j * (GENERATOR @ psi)
+        return float(2 * np.real(psi.conj() @ OBSERVABLE @ dpsi))
+
+    def shift_derivative(theta):
+        """Parameter-shift rule: two circuit runs, no step size."""
+        return 0.5 * (loss(theta + np.pi / 2) - loss(theta - np.pi / 2))
+
+    def fd_derivative(theta, h, scheme):
+        """Finite difference with step h. Both schemes use two circuit runs."""
+        if scheme == "forward":
+            return (loss(theta + h) - loss(theta)) / h
+        return (loss(theta + h) - loss(theta - h)) / (2 * h)
+
+    return exact_derivative, fd_derivative, loss, shift_derivative
+
+
+@app.cell(hide_code=True)
+def _(mo, np):
+    theta_slider = mo.ui.slider(
+        -np.pi, np.pi, step=0.05, value=1.0, label="circuit parameter θ", full_width=True, show_value=True
+    )
+    logh_slider = mo.ui.slider(
+        -9, 0.6, step=0.1, value=-0.5, label="step size h  (shown as log₁₀ h)", full_width=True, show_value=True
+    )
+    scheme_dropdown = mo.ui.dropdown(
+        options=["forward", "central"], value="forward", label="finite-difference type"
+    )
+    mo.vstack(
+        [
+            mo.md("## 1. Choose θ and the finite-difference step h"),
+            mo.hstack([theta_slider, logh_slider], widths="equal", gap=2),
+            scheme_dropdown,
+        ]
+    )
+    return logh_slider, scheme_dropdown, theta_slider
+
+
+@app.cell(hide_code=True)
+def _(
+    exact_derivative,
+    fd_derivative,
+    logh_slider,
+    loss,
+    mo,
+    scheme_dropdown,
+    shift_derivative,
+    theta_slider,
+):
+    theta0 = theta_slider.value
+    step_h = 10 ** logh_slider.value
+    scheme = scheme_dropdown.value
+
+    d_exact = exact_derivative(theta0)
+    d_shift = shift_derivative(theta0)
+    d_fd = fd_derivative(theta0, step_h, scheme)
+
+    def _err(v):
+        return f"{abs(v - d_exact):.2e}"
+
+    table = (
+        "| method | dC/dθ | absolute error | circuit runs |\n"
+        "|:--|--:|--:|--:|\n"
+        f"| exact (analytic) | {d_exact:+.8f} | 0 | n/a (simulator only) |\n"
+        f"| parameter-shift | {d_shift:+.8f} | {_err(d_shift)} | 2 |\n"
+        f"| finite difference ({scheme}, h = {step_h:.2g}) | {d_fd:+.8f} | {_err(d_fd)} | 2 |\n"
+    )
+    mo.vstack(
+        [
+            mo.md(f"**Loss** $C(\\theta)={loss(theta0):+.6f}$ at $\\theta={theta0:+.2f}$"),
+            mo.md(table),
+        ]
+    )
+    return d_exact, d_fd, d_shift, scheme, step_h, theta0
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 2. The slope each method reports
+
+    Each line passes through the current point with the slope that method computed.
+    The parameter-shift line lies exactly on the true tangent. The finite-difference line is tilted
+    unless $h$ is small.
     """)
     return
 
 
 @app.cell(hide_code=True)
-def _(mo):
-    which = mo.ui.dropdown(
-        options={"θ0": 0, "θ1": 1, "θ2": 2, "θ3": 3}, value="θ0", label="Knob to scan"
-    )
-    which
-    return (which,)
+def _(
+    COL_EXACT,
+    COL_FD,
+    COL_SHIFT,
+    d_exact,
+    d_fd,
+    d_shift,
+    loss,
+    np,
+    plt,
+    scheme,
+    step_h,
+    theta0,
+):
+    grid_a = np.linspace(-np.pi, np.pi, 400)
+    curve_a = np.array([loss(v) for v in grid_a])
+    c_here = loss(theta0)
+    span = 1.3
+    seg = np.linspace(theta0 - span, theta0 + span, 10)
 
+    fig_a, ax_a = plt.subplots(figsize=(8, 4.4))
+    ax_a.plot(grid_a, curve_a, color="#adb5bd", lw=2.5, label=r"loss $C(\theta)=\cos\theta$")
+    ax_a.plot(seg, c_here + d_exact * (seg - theta0), color=COL_EXACT, lw=4, alpha=0.9, label="exact slope")
+    ax_a.plot(seg, c_here + d_shift * (seg - theta0), color=COL_SHIFT, lw=2, ls="--", label="parameter-shift slope")
+    ax_a.plot(seg, c_here + d_fd * (seg - theta0), color=COL_FD, lw=2.2, label=f"finite-difference slope ({scheme}, h={step_h:.2g})")
+    ax_a.scatter([theta0], [c_here], color="black", zorder=6, s=45)
 
-@app.cell(hide_code=True)
-def _(cost, np, plt, shift_grad, th, which):
-    i = which.value
-    xs = np.linspace(-np.pi, np.pi, 400)
+    # the circuit runs each method actually uses
+    shift_pts = [theta0 + np.pi / 2, theta0 - np.pi / 2]
+    ax_a.scatter(shift_pts, [loss(t) for t in shift_pts], color=COL_SHIFT, zorder=5, s=70,
+                 label=r"parameter-shift runs at $\theta\pm\pi/2$")
+    fd_pts = [theta0 + step_h] if scheme == "forward" else [theta0 + step_h, theta0 - step_h]
+    ax_a.scatter(fd_pts, [loss(t) for t in fd_pts], color=COL_FD, marker="s", zorder=5, s=55,
+                 label="finite-difference extra run(s)")
 
-    def at(v):
-        t = th.copy()
-        t[i] = v
-        return cost(t)
-
-    curve = np.array([at(v) for v in xs])
-    x0 = th[i]
-    slope = shift_grad(th)[i]
-    c0 = at(x0)
-    cp, cm = at(x0 + np.pi / 2), at(x0 - np.pi / 2)
-
-    fig, ax = plt.subplots(figsize=(8, 3.8))
-    ax.plot(xs, curve, color="#4c6ef5", lw=2.2, label=f"C as θ{i} varies")
-    tx = np.linspace(x0 - 1.0, x0 + 1.0, 10)
-    ax.plot(tx, c0 + slope * (tx - x0), color="#e8590c", lw=2, ls="--",
-            label="tangent from parameter-shift slope")
-    ax.scatter([x0], [c0], color="black", zorder=5, label="current θ")
-    ax.scatter([x0 + np.pi / 2, x0 - np.pi / 2], [cp, cm], color="#e8590c", zorder=5,
-               s=60, label="the two circuit runs (±π/2)")
-    ax.set_xlabel(f"θ{i}")
-    ax.set_ylabel("cost C")
-    ax.set_xlim(-np.pi, np.pi)
-    ax.grid(alpha=0.25)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=2, frameon=False)
-    fig.tight_layout()
-    fig
-    return
-
-
-@app.cell(hide_code=True)
-def _(ground, mo):
-    mo.md(
-        f"""
-    ## 3. Use it: train the circuit by gradient descent
-
-    Each step updates every knob with $\\theta_i\\leftarrow\\theta_i-\\eta\\,\\partial C/\\partial\\theta_i$,
-    where the gradient comes only from parameter-shift circuit runs.
-    The best possible cost is the lowest eigenvalue of $O$, which is $\\approx {ground:.4f}$.
-    """
-    )
+    ax_a.set_xlim(-np.pi, np.pi)
+    ax_a.set_ylim(-1.5, 1.5)
+    ax_a.set_xlabel(r"circuit parameter $\theta$")
+    ax_a.set_ylabel(r"loss $C(\theta)$")
+    ax_a.grid(alpha=0.25)
+    ax_a.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=2, frameon=False)
+    fig_a.tight_layout()
+    fig_a
     return
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    lr = mo.ui.slider(0.02, 0.6, step=0.02, value=0.2, label="learning rate η", full_width=True, show_value=True)
-    steps = mo.ui.slider(5, 100, step=5, value=40, label="steps", full_width=True, show_value=True)
-    mo.hstack([lr, steps], widths="equal")
-    return lr, steps
+    mo.md(r"""
+    ## 3. How the error changes with the step size
+
+    For this $\theta$, the error of each method as $h$ varies. Parameter-shift is a flat line because it
+    has no $h$. Finite differences get better as $h$ shrinks (forward error $\propto h$, central error
+    $\propto h^2$) until rounding error in the computer takes over at very small $h$.
+    """)
+    return
 
 
 @app.cell(hide_code=True)
-def _(cost, ground, lr, mo, plt, shift_grad, steps, th):
-    t = th.copy()
-    history = [cost(t)]
-    for _ in range(steps.value):
-        t = t - lr.value * shift_grad(t)
-        history.append(cost(t))
-    runs = steps.value * 2 * len(t)
+def _(
+    COL_FD,
+    COL_SHIFT,
+    exact_derivative,
+    fd_derivative,
+    logh_slider,
+    np,
+    plt,
+    shift_derivative,
+    theta0,
+):
+    h_grid = np.logspace(-9, 0.6, 220)
+    truth = exact_derivative(theta0)
+    floor = 1e-16  # machine precision; also keeps exact zeros visible on a log axis
+    err_fwd = np.array([abs(fd_derivative(theta0, hv, "forward") - truth) for hv in h_grid])
+    err_cen = np.array([abs(fd_derivative(theta0, hv, "central") - truth) for hv in h_grid])
+    err_shift = max(abs(shift_derivative(theta0) - truth), floor)
 
-    fig2, ax2 = plt.subplots(figsize=(8, 3.6))
-    ax2.plot(history, color="#4c6ef5", lw=2.2, label="cost during training")
-    ax2.axhline(ground, color="#2f9e44", ls="--", label="lowest possible (ground energy)")
-    ax2.set_xlabel("step")
-    ax2.set_ylabel("cost C")
-    ax2.grid(alpha=0.25)
-    ax2.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=2, frameon=False)
-    fig2.tight_layout()
-    mo.vstack(
-        [
-            mo.md(
-                f"Cost went from **{history[0]:+.4f}** to **{history[-1]:+.4f}** "
-                f"using {runs} circuit runs in total."
-            ),
-            fig2,
-        ]
-    )
+    fig_b, ax_b = plt.subplots(figsize=(8, 4.4))
+    ax_b.loglog(h_grid, np.maximum(err_fwd, floor), color=COL_FD, lw=2.2, label="finite difference, forward")
+    ax_b.loglog(h_grid, np.maximum(err_cen, floor), color=COL_FD, lw=2.2, ls=":", label="finite difference, central")
+    ax_b.axhline(err_shift, color=COL_SHIFT, lw=2.6, label="parameter-shift (no step size; at machine precision)")
+    ax_b.axvline(10 ** logh_slider.value, color="#868e96", lw=1.2, ls="--")
+    ax_b.text(10 ** logh_slider.value, 3e-16, " your h", color="#495057", va="bottom", ha="left", fontsize=11)
+    ax_b.set_xlabel(r"finite-difference step $h$")
+    ax_b.set_ylabel(r"absolute error in $dC/d\theta$")
+    ax_b.set_ylim(1e-17, 10)
+    ax_b.grid(alpha=0.25, which="major")
+    ax_b.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=2, frameon=False)
+    fig_b.tight_layout()
+    fig_b
     return
 
 
@@ -256,9 +288,9 @@ def _(mo):
     mo.md(r"""
     ## Takeaways
 
-    - Parameter-shift gives the **exact** gradient from just $2P$ circuit runs for $P$ knobs, so it works on real hardware where you cannot peek inside the state.
-    - Cost: $2P$ runs per gradient. Backpropagation on a classical network costs about one extra pass total. Closing that gap is the "backprop analogue" question.
-    - Next in our sequence: **quantum natural gradient**, which corrects the plain gradient using the geometry of the state space.
+    - Parameter-shift gives the **exact** derivative from two circuit runs at fixed points $\theta\pm\pi/2$. It is not an approximation, and it has no step size to tune.
+    - A finite difference is an **approximation**: too large an $h$ gives truncation error, and a very small $h$ gives rounding error (and, on real hardware, amplifies measurement noise by $1/h$).
+    - **When it applies:** the parameter must enter through one gate $e^{-i\theta G/2}$ with $G^2=I$ (for example $R_X$, $R_Y$, $R_Z$). Other gates need extensions.
     """)
     return
 
